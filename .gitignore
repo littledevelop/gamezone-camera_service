@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+node_modules/
+recordings/
+*.log
+npm-debug.log*
