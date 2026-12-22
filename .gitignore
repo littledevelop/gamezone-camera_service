@@ -7,3 +7,5 @@ recordings/
 npm-debug.log*
 # Local camera test videos
 *.mp4
+
+.env.agent

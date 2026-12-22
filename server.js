@@ -13,7 +13,7 @@ app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-const PORT = 6100;
+const PORT = Number(process.env.PORT) || 6100;
 const redactSensitiveUrl = (value) =>
     String(value).replace(
         /\b(rtsp|https?):\/\/[^/@\s]+@/gi,
@@ -1115,6 +1115,6 @@ app.post("/camera/stop-session", async (req, res) => {
 });
 // START SERVER
 
-app.listen(PORT, () => {
+app.listen(PORT, "0.0.0.0", () => {
     console.log(`Camera Service running on http://localhost:${PORT}`);
 });
