@@ -14,6 +14,11 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 const PORT = 6100;
+const redactSensitiveUrl = (value) =>
+    String(value).replace(
+        /\b(rtsp|https?):\/\/[^/@\s]+@/gi,
+        "$1://[REDACTED]@"
+    );
 
 // CAMERA CONFIG
 
@@ -368,7 +373,6 @@ app.post("/camera/start", (req, res) => {
 
         console.log("Starting camera recording:", {
             cameraId,
-            cameraName,
             sessionId,
             playerName,
             gameName,
@@ -457,7 +461,10 @@ app.post("/camera/start", (req, res) => {
             clearTimeout(startupTimer);
             cleanupRecording();
 
-            console.error(`Camera startup failed (${cameraId}):`, message);
+            console.error(
+                `Camera startup failed (${cameraId}):`,
+                redactSensitiveUrl(message)
+            );
 
             if (ffmpegProcess && ffmpegProcess.exitCode === null) {
                 ffmpegProcess.kill("SIGTERM");
@@ -465,7 +472,9 @@ app.post("/camera/start", (req, res) => {
 
             //send only a clean message to GameZone UI
             if (!res.headersSent) {
-                console.log(`Failed to start ${cameraName}: ${message}`);
+                console.log(
+                    `Failed to start ${cameraId}: ${redactSensitiveUrl(message)}`
+                );
                 res.status(500).json({
                     success: false,
                     message: "Camera unavailable. Please check the camera connection."
@@ -475,11 +484,7 @@ app.post("/camera/start", (req, res) => {
         };
 
         ffmpegProcess.stderr.on("data", (chunk) => {
-            const output = chunk.toString();
-
-            console.log(`[${cameraId}] ${output}`);
-
-            stderrBuffer = (stderrBuffer + output).slice(-12000);
+            stderrBuffer = (stderrBuffer + chunk.toString()).slice(-12000);
 
             // Confirm FFmpeg has processed at least one video frame.
             if (
@@ -490,7 +495,7 @@ app.post("/camera/start", (req, res) => {
                 clearTimeout(startupTimer);
 
                 console.log(
-                    `Recording verified for ${cameraId}: ${cameraName}`
+                    `Recording verified for ${cameraId}`
                 );
 
                 if (!res.headersSent) {
@@ -714,7 +719,7 @@ app.post("/camera/capture-photo", async (req, res) => {
         );
         console.log(
             "Physical Camera:",
-            physicalCameraName
+            redactSensitiveUrl(physicalCameraName)
         );
         console.log(
             "Output:",
@@ -755,7 +760,7 @@ app.post("/camera/capture-photo", async (req, res) => {
         console.log(
             "PHOTO FFMPEG COMMAND:",
             FFMPEG_PATH,
-            ffmpegArgs.join(" ")
+            redactSensitiveUrl(ffmpegArgs.join(" "))
         );
 
         const photoProcess = spawn(
@@ -772,11 +777,6 @@ app.post("/camera/capture-photo", async (req, res) => {
             "data",
             (data) => {
                 stderr += data.toString();
-
-                console.log(
-                    `[PHOTO ${cameraId}]`,
-                    data.toString()
-                );
             }
         );
 
@@ -815,7 +815,7 @@ app.post("/camera/capture-photo", async (req, res) => {
                         message:
                             "Failed to capture photo",
                         error:
-                            stderr ||
+                            redactSensitiveUrl(stderr) ||
                             "FFmpeg could not capture the photo",
                     });
                 }

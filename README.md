@@ -9,13 +9,27 @@ photos.
 Install FFmpeg on the camera-service host and make `ffmpeg` available on
 `PATH`, or set `FFMPEG_PATH` to the full executable path.
 
-The preferred configuration uses direct RTSP URLs from each camera:
+Copy `.env.example` to `.env` on the camera-service host and set the service
+secret and camera credentials there. The example includes the temporary
+192.168.1.101-108 test addresses and the RTSP path supplied for testing; confirm
+each IP/channel mapping with the camera installer. These private addresses are
+reachable only from the camera LAN (or an authorized VPN), not from an ordinary
+home internet connection.
+
+Use a restricted RTSP account rather than an administrator account. URL-encode
+reserved characters in its password. Never commit `.env` or send camera
+credentials in chat. The service redacts RTSP URL credentials from its logs.
+
+The exact CP Plus RTSP path can vary by firmware. Test each URL with `ffprobe`
+or FFmpeg from a computer connected to the camera LAN before starting the
+application. Do not expose camera ports or the camera-service API directly to
+the public internet.
+
+Start the service from the camera-service directory with:
 
 ```text
-CAMERA_DEVICES={"camera_1":"rtsp://USERNAME:PASSWORD@CAMERA_IP:554/Streaming/Channels/101","camera_2":"rtsp://USERNAME:PASSWORD@CAMERA_IP:554/Streaming/Channels/101"}
+npm start
 ```
-The exact CP Plus RTSP path can vary by firmware. Test each URL with
-`ffprobe` or FFmpeg before starting the application.
 
 Configure `BACKEND_API_URL` and `CAMERA_SERVICE_SECRET` as before so completed
 recordings and photos can be uploaded to the backend.
