@@ -1296,6 +1296,6 @@ app.post("/camera/stop-session", async (req, res) => {
 });
 // START SERVER
 
-app.listen(PORT, "127.0.0.1", () => {
-    console.log(`Camera Service running on http://localhost:${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Camera Service running on port ${PORT}`);
 });
