@@ -6,7 +6,18 @@ const path = require("path");
 const axios = require("axios");
 const FormData = require("form-data");
 const crypto = require("crypto");
+const cors = require("cors");
+
 const app = express();
+
+app.use(cors({
+    origin: "https://zestopia-frontend.vercel.app",
+    methods: ["GET", "POST", "OPTIONS"],
+    allowedHeaders: [
+        "Content-Type",
+        "x-camera-service-token"
+    ]
+}));
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
