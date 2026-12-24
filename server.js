@@ -1,17 +1,43 @@
 require("dotenv").config();
 const express = require("express");
-const cors = require("cors");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const axios = require("axios");
 const FormData = require("form-data");
-
+const crypto = require("crypto");
 const app = express();
 
-app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+app.use("/camera", (req, res, next) => {
+    const expectedToken = process.env.CAMERA_SERVICE_LOCAL_TOKEN;
+    const providedToken = req.get("x-camera-service-token");
+
+    if (!expectedToken) {
+        return res.status(503).json({
+            success: false,
+            message: "Camera Service local authentication is not configured"
+        });
+    }
+
+    if (
+        typeof providedToken !== "string" ||
+        Buffer.byteLength(providedToken) !== Buffer.byteLength(expectedToken) ||
+        !crypto.timingSafeEqual(
+            Buffer.from(providedToken),
+            Buffer.from(expectedToken)
+        )
+    ) {
+        return res.status(401).json({
+            success: false,
+            message: "Unauthorized Camera Agent"
+        });
+    }
+
+    next();
+});
 
 const PORT = Number(process.env.PORT) || 6100;
 const redactSensitiveUrl = (value) =>
@@ -73,6 +99,7 @@ const loadCameraDevices = () => {
 
 const CAMERAS = loadCameraDevices();
 const FFMPEG_PATH = process.env.FFMPEG_PATH || "ffmpeg";
+const FFPROBE_PATH = process.env.FFPROBE_PATH || "ffprobe";
 const RECORDING_DIR = path.join(__dirname, "recordings");
 
 if (!fs.existsSync(RECORDING_DIR)) {
@@ -88,12 +115,110 @@ const activeRecordings = {};
 const pendingSessionUploads = new Map();
 const completedSessionUploads = new Map();
 
+async function validateRecordingWithFFprobe(outputPath) {
+    return new Promise((resolve, reject) => {
+        const probe = spawn(FFPROBE_PATH, [
+            "-v", "error",
+            "-show_entries", "format=duration:stream=codec_type,width,height,duration,codec_name",
+            "-of", "json",
+            outputPath
+        ], { windowsHide: true });
+
+        let stdout = "";
+        let stderr = "";
+        let settled = false;
+
+        const finish = (error, result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            if (error) return reject(error);
+            resolve(result);
+        };
+
+        const timeout = setTimeout(() => {
+            try { probe.kill(); } catch (error) { console.error(error); }
+            finish(new Error("FFprobe validation timed out after 20 seconds"));
+        }, 20000);
+
+        probe.stdout.on("data", chunk => {
+            stdout += chunk.toString();
+        });
+
+        probe.stderr.on("data", chunk => {
+            stderr = (stderr + chunk.toString()).slice(-5000);
+        });
+
+        probe.once("error", error => {
+            finish(new Error(
+                "Unable to start FFprobe. Check FFPROBE_PATH: " + error.message
+            ));
+        });
+
+        probe.once("close", code => {
+            if (code !== 0) {
+                return finish(new Error(
+                    "FFprobe failed: " + (stderr || "Unknown probe error")
+                ));
+            }
+
+            try {
+                const info = JSON.parse(stdout);
+                const videoStream = (info.streams || []).find(
+                    stream => stream.codec_type === "video"
+                );
+
+                if (!videoStream) {
+                    throw new Error("No valid video stream found in recording");
+                }
+
+                let duration = Number(info.format?.duration);
+                if (!Number.isFinite(duration) || duration <= 0) {
+                    duration = Number(videoStream.duration);
+                }
+
+                if (!Number.isFinite(duration) || duration <= 0) {
+                    throw new Error("Video duration is missing or invalid");
+                }
+
+                const width = Number(videoStream.width);
+                const height = Number(videoStream.height);
+
+                if (!Number.isFinite(width) || width <= 0 ||
+                    !Number.isFinite(height) || height <= 0) {
+                    throw new Error("Video resolution is missing or invalid");
+                }
+
+                finish(null, {
+                    duration,
+                    width,
+                    height,
+                    codec: videoStream.codec_name || null
+                });
+            } catch (error) {
+                finish(error);
+            }
+        });
+    });
+}
+
 async function uploadCompletedRecording(recording) {
     if (!fs.existsSync(recording.outputPath)) {
         throw new Error(
             `Recording file not found: ${recording.outputPath}`
         );
     }
+    const recordingStats = fs.statSync(recording.outputPath);
+
+    if (!recordingStats.isFile() || recordingStats.size === 0) {
+        throw new Error(
+            "Recording file is empty or invalid: " + recording.outputPath
+        );
+    }
+
+    console.log("Validated recording file size:", recordingStats.size);
+    const videoInfo = await validateRecordingWithFFprobe(recording.outputPath);
+    console.log("FFprobe validation successful:", videoInfo);
 
     if (!process.env.BACKEND_API_URL) {
         throw new Error("BACKEND_API_URL is not configured");
@@ -961,75 +1086,107 @@ app.post("/camera/stop-session", async (req, res) => {
 
         // 4. Stop and finalize every active FFmpeg process.
         const stoppedCameras = [];
-
-        await Promise.all(
+        const stopOutcomes = await Promise.all(
             active.map(recording =>
-                new Promise((resolve, reject) => {
+                new Promise(resolve => {
                     const ffmpegProcess = recording.process;
 
                     if (!ffmpegProcess) {
-                        return reject(
-                            new Error(
-                                `FFmpeg process unavailable for ${recording.cameraId}`
-                            )
-                        );
+                        return resolve({
+                            success: false,
+                            cameraId: recording.cameraId,
+                            message: "FFmpeg process unavailable"
+                        });
                     }
 
                     if (recording.processClosed) {
                         delete activeRecordings[recording.cameraId];
                         stoppedCameras.push(recording.cameraId);
-                        return resolve();
-                    }
-
-                    if (
-                        !ffmpegProcess.stdin ||
-                        ffmpegProcess.stdin.destroyed
-                    ) {
-                        return reject(
-                            new Error(
-                                `FFmpeg input stream unavailable for ${recording.cameraId}`
-                            )
-                        );
+                        return resolve({
+                            success: true,
+                            cameraId: recording.cameraId
+                        });
                     }
 
                     let finished = false;
+                    let interruptTimer;
+                    let forceTimer;
 
-                    const finish = error => {
+                    const finish = (error, code = null) => {
                         if (finished) return;
                         finished = true;
-
-                        delete activeRecordings[recording.cameraId];
+                        clearTimeout(interruptTimer);
+                        clearTimeout(forceTimer);
 
                         if (error) {
-                            reject(error);
-                        } else {
-                            recording.processClosed = true;
-                            stoppedCameras.push(recording.cameraId);
-                            resolve();
+                            console.error(
+                                "Could not confirm FFmpeg stop for " + recording.cameraId + ":",
+                                error.message
+                            );
+                            return resolve({
+                                success: false,
+                                cameraId: recording.cameraId,
+                                message: error.message
+                            });
                         }
+
+                        recording.processClosed = true;
+                        recording.exitCode = code;
+                        delete activeRecordings[recording.cameraId];
+                        stoppedCameras.push(recording.cameraId);
+
+                        resolve({
+                            success: true,
+                            cameraId: recording.cameraId,
+                            exitCode: code
+                        });
                     };
 
                     ffmpegProcess.once("close", code => {
                         console.log(
-                            `FFmpeg closed for ${recording.cameraId}, code: ${code}`
+                            "FFmpeg closed for " + recording.cameraId + ", code: " + code
                         );
 
-                        // A non-zero exit can still leave a usable MP4.
-                        finish();
+                        // Late FFmpeg close event state recovery
+                        recording.processClosed = true;
+                        recording.exitCode = code;
+                        delete activeRecordings[recording.cameraId];
+
+                        if (!stoppedCameras.includes(recording.cameraId)) {
+                            stoppedCameras.push(recording.cameraId);
+                        }
+
+                        finish(null, code);
                     });
 
-                    ffmpegProcess.once("error", error => {
-                        finish(error);
-                    });
+                    ffmpegProcess.once("error", error => finish(error));
 
-                    ffmpegProcess.stdin.write("q");
+                    try {
+                        if (ffmpegProcess.stdin && !ffmpegProcess.stdin.destroyed) {
+                            ffmpegProcess.stdin.write("q");
+                        } else {
+                            console.warn(
+                                "FFmpeg stdin unavailable; sending SIGINT to " + recording.cameraId
+                            );
+                            ffmpegProcess.kill("SIGINT");
+                        }
+                    } catch (error) {
+                        console.warn(
+                            "Could not send graceful stop to " + recording.cameraId + ":",
+                            error.message
+                        );
+                        try {
+                            ffmpegProcess.kill("SIGINT");
+                        } catch (killError) {
+                            console.error(killError);
+                        }
+                    }
 
-                    setTimeout(() => {
+                    interruptTimer = setTimeout(() => {
                         if (!finished) {
                             console.warn(
-                                `Sending SIGINT to ${recording.cameraId}`
+                                "Sending SIGINT to " + recording.cameraId
                             );
-
                             try {
                                 ffmpegProcess.kill("SIGINT");
                             } catch (error) {
@@ -1037,16 +1194,40 @@ app.post("/camera/stop-session", async (req, res) => {
                             }
                         }
                     }, 5000);
+
+                    forceTimer = setTimeout(() => {
+                        if (!finished) {
+                            try {
+                                ffmpegProcess.kill("SIGKILL");
+                            } catch (error) {
+                                console.error(error);
+                            }
+                            finish(new Error(
+                                "FFmpeg did not close within 15 seconds"
+                            ));
+                        }
+                    }, 15000);
                 })
             )
         );
+
+        const failedStops = stopOutcomes.filter(item => !item.success);
+        if (failedStops.length > 0) {
+            console.error(
+                "Some cameras did not stop cleanly:",
+                failedStops
+            );
+        }
 
         // 5. Upload pending recordings. Successful uploads are retained
         // in the map, so retries do not upload them a second time.
         const uploadResults = [];
 
         for (const [cameraId, item] of pending.entries()) {
-            if (!item.success) {
+            if (!item.recording.processClosed) {
+                item.success = false;
+                item.message = "FFmpeg process is not confirmed stopped; upload skipped";
+            } else if (!item.success) {
                 try {
                     console.log(
                         `Uploading recording for ${cameraId}...`
@@ -1115,6 +1296,6 @@ app.post("/camera/stop-session", async (req, res) => {
 });
 // START SERVER
 
-app.listen(PORT, "0.0.0.0", () => {
+app.listen(PORT, "127.0.0.1", () => {
     console.log(`Camera Service running on http://localhost:${PORT}`);
 });

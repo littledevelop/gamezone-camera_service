@@ -1,16 +1,18 @@
 # GameZone camera service
 
-The camera service starts and stops all cameras assigned to a game session,
-uploads completed recordings to the backend, and captures pre-game session
-photos.
+The Camera Service runs locally on the client Windows PC. The Camera Agent
+opens an authenticated secure WebSocket to the Render backend and forwards
+camera commands to the local service. The frontend never calls the Camera
+Service directly.
 
 ## Camera and FFmpeg setup
 
 Install FFmpeg on the camera-service host and make `ffmpeg` available on
 `PATH`, or set `FFMPEG_PATH` to the full executable path.
 
-Copy `.env.example` to `.env` on the camera-service host and set the service
-secret and camera credentials there. The example includes the temporary
+Copy `.env.example` to `.env` on the camera-service host and set the upload
+secret, a new random `CAMERA_SERVICE_LOCAL_TOKEN`, and camera credentials
+there. The example includes the temporary
 192.168.1.101-108 test addresses and the RTSP path supplied for testing; confirm
 each IP/channel mapping with the camera installer. These private addresses are
 reachable only from the camera LAN (or an authorized VPN), not from an ordinary
@@ -22,17 +24,28 @@ credentials in chat. The service redacts RTSP URL credentials from its logs.
 
 The exact CP Plus RTSP path can vary by firmware. Test each URL with `ffprobe`
 or FFmpeg from a computer connected to the camera LAN before starting the
-application. Do not expose camera ports or the camera-service API directly to
-the public internet.
+application. The service listens only on `127.0.0.1:6100`. Its camera
+endpoints require `CAMERA_SERVICE_LOCAL_TOKEN`; copy the same token to
+`.env.agent`. Do not expose camera ports or the Camera Service API to the LAN
+or public internet.
 
-Start the service from the camera-service directory with:
+Create `.env.agent` from `.env.agent.example` and set the Agent 2 UUID/token
+issued by the backend, the Render `wss://.../camera-agent` URL, and the same
+local token. Do not enable or run the removed legacy Agent 1 client.
+
+Start the Camera Service and Agent 2 as separate processes from the
+camera-service directory:
 
 ```text
 npm start
+npm run start:agent
 ```
 
-Configure `BACKEND_API_URL` and `CAMERA_SERVICE_SECRET` as before so completed
-recordings and photos can be uploaded to the backend.
+Run the first command in one terminal and the Agent 2 command in another.
+Confirm the Agent reports successful authentication and appears online in the
+backend's Camera Agent list. Configure `BACKEND_API_URL` and
+`CAMERA_SERVICE_SECRET` so completed recordings and photos can be uploaded to
+the backend.
 
 ## Reel style and duration
 

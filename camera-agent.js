@@ -8,12 +8,42 @@ const {
     AGENT_DEVICE_UUID,
     AGENT_DEVICE_TOKEN,
     AGENT_SERVER_URL,
-    CAMERA_SERVICE_URL
+    CAMERA_SERVICE_URL,
+    CAMERA_SERVICE_LOCAL_TOKEN
 } = process.env;
 
 if (!AGENT_DEVICE_UUID || !AGENT_DEVICE_TOKEN ||
-    !AGENT_SERVER_URL || !CAMERA_SERVICE_URL) {
+    !AGENT_SERVER_URL || !CAMERA_SERVICE_URL ||
+    !CAMERA_SERVICE_LOCAL_TOKEN) {
     console.error("Camera Agent configuration is incomplete.");
+    process.exit(1);
+}
+
+let agentServerUrl;
+let cameraServiceUrl;
+
+try {
+    agentServerUrl = new URL(AGENT_SERVER_URL);
+    cameraServiceUrl = new URL(CAMERA_SERVICE_URL);
+} catch {
+    console.error("Camera Agent URL configuration is invalid.");
+    process.exit(1);
+}
+
+if (
+    agentServerUrl.protocol !== "wss:" &&
+    !(agentServerUrl.protocol === "ws:" &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(agentServerUrl.hostname))
+) {
+    console.error("AGENT_SERVER_URL must use secure WebSockets (wss://).");
+    process.exit(1);
+}
+
+if (
+    !["http:", "https:"].includes(cameraServiceUrl.protocol) ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(cameraServiceUrl.hostname)
+) {
+    console.error("CAMERA_SERVICE_URL must point to the local Camera Service.");
     process.exit(1);
 }
 
@@ -28,6 +58,7 @@ const allowedCommands = {
     capture_photo: "/camera/capture-photo",
     stop_session: "/camera/stop-session"
 };
+const CAMERA_SERVICE_BASE_URL = CAMERA_SERVICE_URL.replace(/\/+$/, "");
 
 function sendMessage(message) {
     if (ws && ws.readyState === WebSocket.OPEN && authenticated) {
@@ -50,7 +81,18 @@ function startHeartbeat() {
 async function executeCommand(message) {
     const { requestId, command, payload } = message;
 
-    if (!requestId || !allowedCommands[command]) {
+    if (!requestId) {
+        return;
+    }
+
+    if (!allowedCommands[command]) {
+        sendMessage({
+            type: "command_result",
+            requestId,
+            command,
+            success: false,
+            error: "Unsupported camera command"
+        });
         return;
     }
 
@@ -69,9 +111,14 @@ async function executeCommand(message) {
         console.log("Executing command:", command);
 
         const response = await axios.post(
-            `${CAMERA_SERVICE_URL}${allowedCommands[command]}`,
+            `${CAMERA_SERVICE_BASE_URL}${allowedCommands[command]}`,
             payload,
-            { timeout: 600000 }
+            {
+                timeout: 600000,
+                headers: {
+                    "x-camera-service-token": CAMERA_SERVICE_LOCAL_TOKEN
+                }
+            }
         );
 
         sendMessage({
@@ -164,8 +211,11 @@ function connectAgent() {
         }
     });
 
-    ws.on("close", () => {
-        console.log("Backend connection closed.");
+    ws.on("close", (code, reason) => {
+        console.log("Backend connection closed:", {
+            code,
+            reason: reason.toString()
+        });
         scheduleReconnect();
     });
 

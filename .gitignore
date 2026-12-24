@@ -9,3 +9,5 @@ npm-debug.log*
 *.mp4
 
 .env.agent
+server.js.backup_*
+server.js.before_*
