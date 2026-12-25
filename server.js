@@ -561,6 +561,8 @@ app.post("/camera/start", (req, res) => {
         console.log("Output Path:", recording.outputPath);
 
         activeRecordings[cameraId] = recording;
+    cameraHealth[cameraId] = "RECORDING";
+    cameraRetryCounts[cameraId] = 0;
 
 
         console.log("ACTIVE RECORDINGS AFTER START:", Object.keys(activeRecordings));
@@ -1238,7 +1240,7 @@ app.post("/camera/stop-session", async (req, res) => {
             if (!item.recording.processClosed) {
                 item.success = false;
                 item.message = "FFmpeg process is not confirmed stopped; upload skipped";
-            } else if (!item.success) {
+            } else if (!item.success && !item.uploaded) {
                 try {
                     console.log(
                         `Uploading recording for ${cameraId}...`
@@ -1305,8 +1307,22 @@ app.post("/camera/stop-session", async (req, res) => {
         });
     }
 });
+app.get("/camera/health", (req, res) => {
+    const cameras = Object.keys(CAMERAS).map((cameraId) => ({
+        cameraId,
+        status: cameraHealth[cameraId] || "DISCONNECTED",
+        retryCount: cameraRetryCounts[cameraId] || 0,
+        recording: Boolean(activeRecordings[cameraId])
+    }));
+
+    res.json({ success: true, cameras });
+});
+
 // START SERVER
 
 app.listen(PORT, "0.0.0.0", () => {
     console.log(`Camera Service running on port ${PORT}`);
 });
+
+
+
